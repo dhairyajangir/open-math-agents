@@ -7,6 +7,7 @@
 #include <fstream>
 #include <gmpxx.h>
 #include <iostream>
+#include <numeric>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -307,11 +308,30 @@ void initialize_primes(int limit, bool need_factors) {
 Word prefix_boxes = 0;
 Word deferred_large_windows = 0;
 
-std::pair<mpz_class, mpz_class> prime_power(Word p, int exponent) {
+struct ExactPower {
     mpz_class power;
-    mpz_ui_pow_ui(power.get_mpz_t(), p, exponent);
-    return {power, (p*power-1)/(p-1)};
-}
+    mpz_class sigma;
+};
+
+struct PowerTable {
+    std::array<std::vector<ExactPower>, maximum_bases> powers;
+    std::array<int, maximum_bases> computed{};
+
+    void reset() { computed.fill(0); }
+
+    template <typename Prime>
+    const ExactPower& at(const Prime& p, int i, int exponent) {
+        auto& list = powers[i];
+        if (static_cast<std::size_t>(exponent) >= list.size()) list.resize(exponent+1);
+        if (computed[i] == 0) list[0] = {1, 1};
+        while (computed[i] < exponent) {
+            const int past = computed[i]++;
+            list[past+1].power = p*list[past].power;
+            list[past+1].sigma = list[past].sigma+list[past+1].power;
+        }
+        return list[exponent];
+    }
+};
 
 void filter_narrow_support(Word q, const PrimeFactors& data, Floors& floors,
                            unsigned free) {
@@ -328,7 +348,7 @@ void filter_narrow_support(Word q, const PrimeFactors& data, Floors& floors,
     }
 }
 
-void narrow_prefix(Floors& floors, unsigned free) {
+void narrow_prefix(PowerTable& powers, Floors& floors, unsigned free) {
     ++prefix_boxes;
     mpz_class m = 1;
     mpz_class sigma = 1;
@@ -338,7 +358,7 @@ void narrow_prefix(Floors& floors, unsigned free) {
     const int last_index = base_count-1;
     for (int i = 0; i < last_index; ++i) {
         const Word p = support[i];
-        const auto [n, s] = prime_power(p, floors[i]);
+        const auto& [n, s] = powers.at(p, i, floors[i]);
         m *= n;
         sigma *= s;
         if (free & (1u << i)) {
@@ -388,15 +408,16 @@ void narrow_prefix(Floors& floors, unsigned free) {
         std::cerr << "Could not bound a fixed deficient prefix\n";
         std::exit(1);
     }
-    narrow_prefix(floors, free & ~(1u << next));
+    narrow_prefix(powers, floors, free & ~(1u << next));
     ++floors[next];
-    narrow_prefix(floors, free);
+    narrow_prefix(powers, floors, free);
     --floors[next];
 }
 
 int replay_prefixes(const char* path) {
     std::ifstream input(path);
     if (!input) return 2;
+    PowerTable powers;
     for (std::string line; std::getline(input, line);) {
         std::istringstream cell(line);
         char kind;
@@ -415,7 +436,8 @@ int replay_prefixes(const char* path) {
             support_factors[i] = &factors[p-primes.begin()];
         }
         auto floors = initial_floors();
-        narrow_prefix(floors, (1u << last_index)-1);
+        powers.reset();
+        narrow_prefix(powers, floors, (1u << last_index)-1);
         ++prefixes;
         if (prefixes % 10000 == 0) {
             std::cout << prefixes << " prefix_boxes=" << prefix_boxes
@@ -432,8 +454,86 @@ int replay_prefixes(const char* path) {
 
 Word exact_boxes = 0;
 
-bool exact_support(const ExactBases& bases, Floors& floors, unsigned free) {
+template <unsigned Prime, unsigned Generator>
+constexpr std::array<unsigned, Prime> log_table() {
+    std::array<unsigned, Prime> logs{};
+    unsigned p = 1;
+    for (unsigned e = 0; e < Prime-1; ++e) {
+        logs[p] = e;
+        p = p*Generator % Prime;
+    }
+    return logs;
+}
+
+static constexpr auto logs13 = log_table<13, 2>();
+static constexpr auto logs157 = log_table<157, 5>();
+static_assert((B*32343+C) % A == 0 && std::gcd(A,B) == 1);
+static_assert(A == 16*13*157 && 32343 % 16 == 7 && 32343 % 13 == 12 && 32343 % 157 == 1);
+static_assert(logs13[12] == 6);
+
+struct ExactSearch {
+    PowerTable powers;
+    std::array<unsigned, maximum_bases> residues16{};
+    std::array<unsigned, maximum_bases> exponents13{};
+    std::array<unsigned, maximum_bases> exponents157{};
+    std::array<unsigned, 1u << maximum_bases> free16{};
+
+    void reset(const ExactBases& bases) {
+        powers.reset();
+        free16.fill(0);
+        free16[0] = 1u << 1;
+        for (int i = 0; i < base_count; ++i) {
+            residues16[i] = mpz_fdiv_ui(bases[i].get_mpz_t(),16);
+            exponents13[i] = logs13[mpz_fdiv_ui(bases[i].get_mpz_t(),13)];
+            exponents157[i] = logs157[mpz_fdiv_ui(bases[i].get_mpz_t(),157)];
+        }
+    }
+
+    unsigned subgroup16(unsigned free) {
+        if (free16[free] != 0) return free16[free];
+        const int i = __builtin_ctz(free);
+        const unsigned subgroup = subgroup16(free & (free-1));
+        unsigned enlarged = subgroup;
+        unsigned q = residues16[i];
+        while (q != 1) {
+            for (unsigned s = subgroup; s != 0; s &= s-1) {
+                enlarged |= 1u << ((q*__builtin_ctz(s)) % 16);
+            }
+            q = q*residues16[i] % 16;
+        }
+        return free16[free] = enlarged;
+    }
+
+    bool congruence_possible(const Floors& floors, unsigned free) {
+        // The equation forces t = 32343 mod 32656. Free exponents contribute
+        // elements of the subgroup generated by their prime residues.
+        unsigned fixed16 = 1;
+        unsigned fixed13 = 0;
+        unsigned fixed157 = 0;
+        unsigned divisor13 = 12;
+        unsigned divisor157 = 156;
+        for (int i = 0; i < base_count; ++i) {
+            if (free & (1u << i)) {
+                divisor13 = std::gcd(divisor13, exponents13[i]);
+                divisor157 = std::gcd(divisor157, exponents157[i]);
+            } else {
+                unsigned q = residues16[i];
+                if (floors[i] & 1) fixed16 *= q;
+                if (floors[i] & 2) fixed16 *= q*q;
+                fixed16 %= 16;
+                fixed13 += (floors[i] % 12)*exponents13[i];
+                fixed157 += (floors[i] % 156)*exponents157[i];
+            }
+        }
+        if ((fixed13+6) % divisor13 || fixed157 % divisor157) return false;
+        const unsigned required16 = 7*fixed16*fixed16*fixed16 % 16;
+        return subgroup16(free) & (1u << required16);
+    }
+};
+
+bool exact_support(ExactSearch& search, const ExactBases& bases, Floors& floors, unsigned free) {
     ++exact_boxes;
+    if (!search.congruence_possible(floors, free)) return false;
     mpz_class m = 1;
     mpz_class sigma = 1;
     mpz_class min_num = 1;
@@ -444,9 +544,7 @@ bool exact_support(const ExactBases& bases, Floors& floors, unsigned free) {
     int free_count = 0;
     for (int i = 0; i < base_count; ++i) {
         const auto& p = bases[i];
-        mpz_class n;
-        mpz_pow_ui(n.get_mpz_t(), p.get_mpz_t(), floors[i]);
-        const mpz_class s = (p*n-1)/(p-1);
+        const auto& [n, s] = search.powers.at(p, i, floors[i]);
         if (free & (1u << i)) {
             ++free_count;
             min_num *= s;
@@ -476,15 +574,16 @@ bool exact_support(const ExactBases& bases, Floors& floors, unsigned free) {
     const mpz_class minimum = A*sigma*min_num-B*m*min_den;
     if (minimum == C) return true;
     if (minimum > C || free_count == 0 || sigma*top_num <= B*m*top_den) return false;
-    if (exact_support(bases, floors, free & ~(1u << next))) return true;
+    if (exact_support(search, bases, floors, free & ~(1u << next))) return true;
     ++floors[next];
-    if (exact_support(bases, floors, free)) return true;
+    if (exact_support(search, bases, floors, free)) return true;
     --floors[next];
     return false;
 }
 
-bool check_exact_support(const ExactBases& bases, Floors floors, unsigned free) {
-    if (!exact_support(bases, floors, free)) return false;
+bool check_exact_support(ExactSearch& search, const ExactBases& bases, Floors floors, unsigned free) {
+    search.reset(bases);
+    if (!exact_support(search, bases, floors, free)) return false;
     mpz_class n = 98595;
     std::cout << "POTENTIAL WITNESS";
     for (int i = 0; i < base_count; ++i) {
@@ -502,18 +601,22 @@ int replay_supports(const char* path) {
     if (!input) return 2;
     Word supports = 0;
     Word windows = 0;
+    ExactSearch search;
+    ExactBases bases;
     for (std::string line; std::getline(input, line);) {
         std::istringstream cell(line);
         char kind;
         if (!(cell >> kind)) return 2;
-        ExactBases bases;
         auto floors = initial_floors();
         const int last_index = base_count-1;
         unsigned free = (1u << last_index)-1;
         const int length = kind == 'Q' ? last_index : base_count;
         for (int i = 0; i < length; ++i) {
             if (!(cell >> bases[i])) return 2;
-            if (bases[i] < 631 || (i > 0 && bases[i-1] >= bases[i])) return 2;
+            if (bases[i] < 631 || (i > 0 && bases[i-1] >= bases[i]) ||
+                mpz_even_p(bases[i].get_mpz_t()) ||
+                mpz_divisible_ui_p(bases[i].get_mpz_t(),13) ||
+                mpz_divisible_ui_p(bases[i].get_mpz_t(),157)) return 2;
         }
         if (kind == 'Q' || cell.peek() != std::char_traits<char>::eof()) {
             for (int i = 0; i < length; ++i) {
@@ -522,7 +625,7 @@ int replay_supports(const char* path) {
             if (!(cell >> free) || (free >> last_index) != 0) return 2;
         }
         if (kind == 'S') {
-            if (check_exact_support(bases, floors, free | (1u << last_index))) return 0;
+            if (check_exact_support(search, bases, floors, free | (1u << last_index))) return 0;
             ++supports;
         } else if (kind == 'Q') {
             mpz_class q, upper;
@@ -531,7 +634,7 @@ int replay_supports(const char* path) {
             for (; q <= upper; q += 2) {
                 if (mpz_probab_prime_p(q.get_mpz_t(), 16) == 0) continue;
                 bases[last_index] = q;
-                if (check_exact_support(bases, floors, free | (1u << last_index))) return 0;
+                if (check_exact_support(search, bases, floors, free | (1u << last_index))) return 0;
             }
             ++windows;
         } else {
@@ -580,9 +683,11 @@ int main(int argc, char** argv) {
         if (lo >= 1098) return 0;
         Wide numerator = 1;
         Wide denominator = 1;
+        const auto smallest = std::lower_bound(primes.begin(),primes.end(),lo);
         for (int j = 0; j < 5; ++j) {
-            numerator *= lo;
-            denominator *= lo-1;
+            const int p = smallest[j];
+            numerator *= p;
+            denominator *= p-1;
         }
         // An upper bound on the first five indices leaves a uniform bound on
         // prime six. The cap also bounds all products below 2^128.
