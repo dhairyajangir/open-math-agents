@@ -26,6 +26,124 @@ private theorem core_sigma : σ 1 98595 = 195936 := by
   rw [h, h']
   norm_num
 
+private def subsetSumMask : List ℕ → ℕ
+  | [] => 1
+  | d :: ds => let previous := subsetSumMask ds; previous ||| (previous <<< d)
+
+private theorem subset_sum_of_bit (ds : List ℕ) (distinct : ds.Nodup) (e : ℕ)
+    (bit : (subsetSumMask ds).testBit e = true) :
+    ∃ s ⊆ ds.toFinset, (∑ a ∈ s, a) = e := by
+  induction ds generalizing e with
+  | nil =>
+    cases e with
+    | zero => exact ⟨∅, empty_subset _, by simp⟩
+    | succ e =>
+      have h : 1 < 2 ^ (e+1) := by
+        rw [pow_succ]
+        have := Nat.two_pow_pos e
+        omega
+      rw [show subsetSumMask [] = 1 by rfl, Nat.testBit_eq_false_of_lt h] at bit
+      contradiction
+  | cons d ds ih =>
+    obtain ⟨notMem, nodup⟩ := List.nodup_cons.mp distinct
+    simp only [subsetSumMask, Nat.testBit_lor, Nat.testBit_shiftLeft,
+      Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at bit
+    rw [List.toFinset_cons]
+    rcases bit with low | ⟨bound, high⟩
+    · obtain ⟨s, sub, sum⟩ := ih nodup e low
+      exact ⟨s, sub.trans (subset_insert _ _), sum⟩
+    · obtain ⟨s, sub, sum⟩ := ih nodup (e-d) high
+      have absent : d ∉ s := fun h => notMem (List.mem_toFinset.mp (sub h))
+      refine ⟨insert d s, insert_subset_insert _ sub, ?_⟩
+      rw [sum_insert absent, sum]
+      omega
+
+private theorem bit_of_subset_sum (ds : List ℕ) (s : Finset ℕ)
+    (sub : s ⊆ ds.toFinset) :
+    (subsetSumMask ds).testBit (∑ d ∈ s, d) = true := by
+  induction ds generalizing s with
+  | nil =>
+    have empty : s = ∅ := by simpa using sub
+    subst s
+    decide
+  | cons d ds ih =>
+    rw [List.toFinset_cons] at sub
+    simp only [subsetSumMask, Nat.testBit_lor, Nat.testBit_shiftLeft,
+      Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
+    by_cases mem : d ∈ s
+    · have sub' : s.erase d ⊆ ds.toFinset := by
+        intro a ha
+        rcases mem_insert.mp (sub (mem_erase.mp ha).2) with rfl | hs
+        · exact ((mem_erase.mp ha).1 rfl).elim
+        · exact hs
+      have hsum := sum_erase_add s (fun x : ℕ => x) mem
+      have bound : d ≤ ∑ a ∈ s, a := by omega
+      have shifted : (∑ a ∈ s, a) - d = ∑ a ∈ s.erase d, a := by omega
+      exact Or.inr ⟨bound, shifted.symm ▸ ih (s.erase d) sub'⟩
+    · apply Or.inl
+      apply ih
+      intro a ha
+      rcases mem_insert.mp (sub ha) with rfl | hs
+      · exact (mem ha).elim
+      · exact hs
+
+private def supportingDivisors : List ℕ :=
+  [1, 3, 5, 7, 9, 15, 21, 35, 45, 63, 105, 313, 315, 939, 1565, 2191, 2817, 4695]
+
+private def pointMask : List ℕ → ℕ
+  | [] => 0
+  | e :: es => (1 <<< e) ||| pointMask es
+
+private theorem bit_of_mem_pointMask (es : List ℕ) (e : ℕ) (h : e ∈ es) :
+    (pointMask es).testBit e = true := by
+  induction es with
+  | nil => simp at h
+  | cons a es ih =>
+    simp only [pointMask, Nat.testBit_lor, Bool.or_eq_true]
+    rcases List.mem_cons.mp h with rfl | he
+    · left
+      simp [Nat.testBit_shiftLeft]
+    · exact Or.inr (ih he)
+
+private theorem bit_of_mask_cover (es : List ℕ) (e : ℕ) (he : e ∈ es)
+    (cover : subsetSumMask supportingDivisors &&& pointMask es = pointMask es) :
+    (subsetSumMask supportingDivisors).testBit e = true := by
+  have bit := bit_of_mem_pointMask es e he
+  have same := congrArg (fun n : ℕ => n.testBit e) cover
+  simpa [Nat.testBit_land, bit] using same
+
+private def coveredSmallExcess : List ℕ :=
+  ((List.range 495).filter fun k => k ≠ 52 ∧ k ≠ 182).map (fun k => 6 + 12*k)
+
+set_option maxRecDepth 8192 in
+private theorem cover_small_mask :
+    subsetSumMask supportingDivisors &&& pointMask coveredSmallExcess =
+      pointMask coveredSmallExcess := by decide +kernel
+
+private theorem supportingDivisors_nodup : supportingDivisors.Nodup := by decide +kernel
+
+private theorem supportingDivisors_spec :
+    ∀ d ∈ supportingDivisors.toFinset, d ∣ 98595 ∧ d ≤ 4695 := by decide +kernel
+
+private theorem supportingDivisors_cover : ∀ k : Fin 495,
+    (k : ℕ) ≠ 52 → (k : ℕ) ≠ 182 →
+    (subsetSumMask supportingDivisors).testBit (6 + 12 * (k : ℕ)) = true := by
+  intro k h52 h182
+  apply bit_of_mask_cover coveredSmallExcess _ ?_ cover_small_mask
+  apply List.mem_map.mpr
+  exact ⟨k, by simp [h52, h182, k.isLt], rfl⟩
+
+private theorem proper_supporting_subset (t e : ℕ) (ht : 0 < t)
+    (s : Finset ℕ) (sub : s ⊆ supportingDivisors.toFinset) (sum : (∑ d ∈ s, d) ≤ e) :
+    s ⊆ (98595 * t).properDivisors.filter (· ≤ e) := by
+  have nlarge : 98595 ≤ 98595 * t := by simpa using Nat.mul_le_mul_left 98595 ht
+  intro d hd
+  obtain ⟨dvd, upper⟩ := supportingDivisors_spec d (sub hd)
+  have d_le : d ≤ ∑ a ∈ s, a := single_le_sum (f := id) (fun i _ => Nat.zero_le i) hd
+  exact mem_filter.mpr
+    ⟨Nat.mem_properDivisors.mpr ⟨dvd_mul_of_dvd_left dvd t, (by omega : d < 98595).trans_le nlarge⟩,
+      d_le.trans sum⟩
+
 /-- With positive excess, weirdness is equivalent to a gap in subset sums of
 the proper divisors at most the excess. -/
 theorem weird_iff_excess_gap (n e : ℕ) (he : 0 < e) (hsig : σ 1 n = 2 * n + e) :
@@ -60,6 +178,51 @@ theorem weird_iff_excess_gap (n e : ℕ) (he : 0 < e) (hsig : σ 1 n = 2 * n + e
     have hle := single_le_sum (f := id) (fun i _ => Nat.zero_le i) hd
     dsimp at hle
     omega
+
+/-- In the fixed-core family, every positive excess below 5946 other than
+630 and 2190 is represented by proper divisors. -/
+theorem small_excess_of_weird_core (t e : ℕ)
+    (coprime : Nat.Coprime 98595 t) (odd : Odd (98595 * t))
+    (hw : (98595 * t).Weird) (hsig : σ 1 (98595 * t) = 2 * (98595 * t) + e)
+    (small : e < 5946) : e = 630 ∨ e = 2190 := by
+  by_contra! h
+  have hsmod : σ 1 (98595 * t) % 12 = 0 := by
+    rw [ArithmeticFunction.isMultiplicative_sigma.map_mul_of_coprime coprime, core_sigma, Nat.mul_mod]
+    norm_num
+  have htodd : t % 2 = 1 := by
+    rw [Nat.odd_iff, Nat.mul_mod] at odd
+    simpa using odd
+  have ht : t = 2 * (t/2) + 1 := by omega
+  have htmod : (2 * (98595 * t)) % 12 = 6 := by
+    have hc : 2 * (98595 * t) = 6 + 12 * (32865 * (t/2) + 16432) := by
+      calc
+        _ = 2 * (98595 * (2 * (t/2) + 1)) := by rw [← ht]
+        _ = _ := by ring
+    rw [hc]
+    simp
+  have hmod : e % 12 = 6 := by
+    have hm := congrArg (· % 12) hsig
+    rw [hsmod, Nat.add_mod, htmod] at hm
+    omega
+  have he : e = 6 + 12 * (e/12) := by omega
+  let k : Fin 495 := ⟨e/12, by omega⟩
+  have h52 : (k : ℕ) ≠ 52 := by
+    change e/12 ≠ 52
+    omega
+  have h182 : (k : ℕ) ≠ 182 := by
+    change e/12 ≠ 182
+    omega
+  have bit := supportingDivisors_cover k h52 h182
+  change (subsetSumMask supportingDivisors).testBit (6 + 12 * (e/12)) = true at bit
+  rw [← he] at bit
+  obtain ⟨s, sub, sum⟩ := subset_sum_of_bit supportingDivisors supportingDivisors_nodup e bit
+  have htpos : 0 < t := by
+    by_contra! h
+    have : t = 0 := by omega
+    subst t
+    norm_num at odd
+  exact (weird_iff_excess_gap _ e (by omega) hsig).mp hw s
+    (proper_supporting_subset t e htpos s sub sum.le) sum
 
 /-- An odd integer with excess two would solve the existence question. -/
 theorem weird_of_excess_two (n : ℕ) (odd : Odd n) (hsig : σ 1 n = 2 * n + 2) :
@@ -129,6 +292,250 @@ theorem weird_of_excess630 (t : ℕ)
       rw [Nat.dvd_iff_mod_eq_zero] at h2
       omega
     exact (by decide : Odd (98595 : ℕ)).mul htodd
+
+private def coveredComplements (e : ℕ) (omitted : List ℕ) : List ℕ :=
+  (List.range e).filter fun q => q % 2 = 1 ∧ e-q ∉ omitted
+
+private theorem covered_complement (p e : ℕ) (odd : Odd p) (even : e % 2 = 0)
+    (positive : 0 < p) (le : p ≤ e) (omitted : List ℕ) (notOmitted : p ∉ omitted)
+    (mask : subsetSumMask supportingDivisors &&& pointMask (coveredComplements e omitted) =
+      pointMask (coveredComplements e omitted)) :
+    (subsetSumMask supportingDivisors).testBit (e-p) = true := by
+  apply bit_of_mask_cover _ _ ?_ mask
+  have pmod := Nat.odd_iff.mp odd
+  have qmod : (e-p) % 2 = 1 := by omega
+  have qp : e-(e-p) = p := by omega
+  have qlt : e-p < e := by omega
+  simp [coveredComplements, qmod, qp, qlt, notOmitted]
+
+set_option maxRecDepth 8192 in
+private theorem cover630_mask :
+    subsetSumMask supportingDivisors &&& pointMask (coveredComplements 630 [3,5,319,323]) =
+      pointMask (coveredComplements 630 [3,5,319,323]) := by decide +kernel
+
+private theorem low_prime_covered (p : ℕ) (hp : p.Prime) (hp2 : p ≠ 2)
+    (absent : ¬ p ∣ 98595) (small : p ≤ 630) :
+    (subsetSumMask supportingDivisors).testBit (630-p) = true := by
+  refine covered_complement p 630 (hp.odd_of_ne_two hp2) (by decide) hp.pos small _ ?_ cover630_mask
+  intro hm
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl | rfl
+  · exact absent (by decide)
+  · exact absent (by decide)
+  · exact Nat.not_prime_of_dvd_of_lt (m := 11) (by decide) (by decide) (by decide) hp
+  · exact Nat.not_prime_of_dvd_of_lt (m := 17) (by decide) (by decide) (by decide) hp
+
+private theorem not_weird_if_prime_fills (t e p : ℕ) (ht : 0 < t) (he : 0 < e)
+    (small : p ≤ e) (esize : e < 98595) (hpt : p ∣ t) (absent : ¬ p ∣ 98595)
+    (hsig : σ 1 (98595 * t) = 2 * (98595 * t) + e)
+    (bit : (subsetSumMask supportingDivisors).testBit (e-p) = true) :
+    ¬ (98595 * t).Weird := by
+  intro hw
+  obtain ⟨s, sub, sum⟩ := subset_sum_of_bit supportingDivisors supportingDivisors_nodup (e-p) bit
+  have notMem : p ∉ s := fun h => absent (supportingDivisors_spec p (sub h)).1
+  have nlarge : 98595 ≤ 98595 * t := by simpa using Nat.mul_le_mul_left 98595 ht
+  have p_lt := (small.trans_lt esize).trans_le nlarge
+  have p_mem : p ∈ (98595*t).properDivisors.filter (· ≤ e) := mem_filter.mpr
+    ⟨Nat.mem_properDivisors.mpr ⟨dvd_mul_of_dvd_right hpt _, p_lt⟩, small⟩
+  have s_mem := proper_supporting_subset t e ht s sub (sum.le.trans (Nat.sub_le e p))
+  refine (weird_iff_excess_gap _ e he hsig).mp hw (insert p s) (insert_subset p_mem s_mem) ?_
+  rw [sum_insert notMem, sum]
+  omega
+
+/-- Roughness is necessary as well as sufficient in the coprime odd
+fixed-core family with excess 630. -/
+theorem weird_core_excess630_iff (t : ℕ)
+    (coprime : Nat.Coprime 98595 t) (odd : Odd (98595 * t))
+    (hsig : σ 1 (98595 * t) = 2 * (98595 * t) + 630) :
+    (98595 * t).Weird ↔ ∀ p : ℕ, p.Prime → p ∣ t → 630 < p := by
+  constructor
+  · intro hw p hp hpt
+    by_contra! small
+    have htpos : 0 < t := by
+      by_contra! h
+      have : t = 0 := by omega
+      subst t
+      norm_num at odd
+    have hp2 : p ≠ 2 := by
+      intro h
+      subst p
+      have hn : 2 ∣ 98595 * t := dvd_mul_of_dvd_right hpt _
+      rw [Nat.dvd_iff_mod_eq_zero] at hn
+      have oddMod := Nat.odd_iff.mp odd
+      rw [hn] at oddMod
+      contradiction
+    have absent : ¬ p ∣ 98595 := by
+      intro hd
+      have h := Nat.dvd_gcd hd hpt
+      have hg : Nat.gcd 98595 t = 1 := coprime
+      rw [hg] at h
+      exact hp.ne_one (Nat.dvd_one.mp h)
+    have bit := low_prime_covered p hp hp2 absent small
+    exact not_weird_if_prime_fills t 630 p htpos (by decide) small (by decide) hpt absent hsig bit hw
+  · intro rough
+    rw [ArithmeticFunction.isMultiplicative_sigma.map_mul_of_coprime coprime, core_sigma] at hsig
+    exact (weird_of_excess630 t rough (by omega)).1
+
+/-- The exceptional small primes allowed by the excess-2190 criterion. -/
+def exceptional2190 (p : ℕ) : Prop := p = 941 ∨ p = 1249 ∨ p = 1879
+
+private def omitted2190 : List ℕ := [313,939,941,1249,1255,1563,1565,1879,1883]
+
+set_option maxRecDepth 8192 in
+private theorem cover2190_mask :
+    subsetSumMask supportingDivisors &&& pointMask (coveredComplements 2190 omitted2190) =
+      pointMask (coveredComplements 2190 omitted2190) := by decide +kernel
+
+private theorem prime_below_2190_covered (p : ℕ) (hp : p.Prime) (hp2 : p ≠ 2)
+    (absent : ¬ p ∣ 98595) (absentEx : ¬ exceptional2190 p) (small : p ≤ 2190) :
+    (subsetSumMask supportingDivisors).testBit (2190-p) = true := by
+  refine covered_complement p 2190 (hp.odd_of_ne_two hp2) (by decide) hp.pos small _ ?_ cover2190_mask
+  intro hm
+  simp only [omitted2190, List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact absent (by decide)
+  · exact Nat.not_prime_of_dvd_of_lt (m := 3) (by decide) (by decide) (by decide) hp
+  · exact absentEx (by simp [exceptional2190])
+  · exact absentEx (by simp [exceptional2190])
+  · exact Nat.not_prime_of_dvd_of_lt (m := 5) (by decide) (by decide) (by decide) hp
+  · exact Nat.not_prime_of_dvd_of_lt (m := 3) (by decide) (by decide) (by decide) hp
+  · exact Nat.not_prime_of_dvd_of_lt (m := 5) (by decide) (by decide) (by decide) hp
+  · exact absentEx (by simp [exceptional2190])
+  · exact Nat.not_prime_of_dvd_of_lt (m := 7) (by decide) (by decide) (by decide) hp
+
+set_option maxRecDepth 8192 in
+private theorem core_divisor_below_2190 : ∀ d : Fin 2191,
+    (d : ℕ) ∣ 98595 → (d : ℕ) ∈ supportingDivisors.toFinset := by
+  decide +kernel
+
+private theorem core_gap2190 :
+    (subsetSumMask supportingDivisors).testBit 2190 = false := by decide +kernel
+
+private theorem complement_gap2190 (p : ℕ) (h : exceptional2190 p) :
+    (subsetSumMask supportingDivisors).testBit (2190 - p) = false := by
+  rcases h with rfl | rfl | rfl <;> decide +kernel
+
+private theorem exceptional_supporting_divisor (t d : ℕ) (odd : Odd (98595*t))
+    (restriction : ∀ p : ℕ, p.Prime → p ∣ t → p ≤ 2190 → exceptional2190 p)
+    (h : d ∈ (98595*t).properDivisors.filter (· ≤ 2190)) :
+    d ∈ supportingDivisors.toFinset ∨ (d ∣ t ∧ exceptional2190 d) := by
+  obtain ⟨proper, le⟩ := mem_filter.mp h
+  have div := (Nat.mem_properDivisors.mp proper).1
+  have hdpos := Nat.pos_of_mem_properDivisors proper
+  by_cases core : d ∣ 98595
+  · exact Or.inl (core_divisor_below_2190 ⟨d, by omega⟩ core)
+  · have prime : ∃ p, p.Prime ∧ p ∣ d ∧ p ∣ t := by
+      by_contra! h
+      have cop : d.Coprime t := Nat.coprime_of_dvd fun p hp hpd hpt => h p hp hpd hpt
+      exact core (cop.dvd_of_dvd_mul_right div)
+    obtain ⟨p, hp, hpd, hpt⟩ := prime
+    have hex := restriction p hp hpt ((Nat.le_of_dvd hdpos hpd).trans le)
+    have pge : 941 ≤ p := by rcases hex with rfl | rfl | rfl <;> decide
+    obtain ⟨k, eq⟩ := hpd
+    have nk : 941 * k ≤ d := by rw [eq]; exact Nat.mul_le_mul_right k pge
+    have kne : k ≠ 2 := by
+      intro two
+      have even : 2 ∣ 98595*t := dvd_trans (show 2 ∣ d by
+        rw [eq, two]
+        exact dvd_mul_left 2 p) div
+      rw [Nat.dvd_iff_mod_eq_zero] at even
+      have oddMod := Nat.odd_iff.mp odd
+      rw [even] at oddMod
+      contradiction
+    have kpos : 0 < k := by
+      by_contra! h
+      have zero : k = 0 := by omega
+      simp [zero] at eq
+      omega
+    have one : k = 1 := by omega
+    right
+    rw [eq, one, Nat.mul_one]
+    exact ⟨hpt, hex⟩
+
+set_option maxHeartbeats 750000 in
+/-- At excess 2190 the only permitted small primes are 941, 1249 and 1879;
+941 and 1249 cannot both occur. -/
+theorem weird_core_excess2190_iff (t : ℕ)
+    (coprime : Nat.Coprime 98595 t) (odd : Odd (98595*t))
+    (hsig : σ 1 (98595*t) = 2 * (98595*t) + 2190) :
+    (98595*t).Weird ↔
+      (∀ p : ℕ, p.Prime → p ∣ t → p ≤ 2190 → exceptional2190 p) ∧
+      ¬ (941 ∣ t ∧ 1249 ∣ t) := by
+  have ht : 0 < t := by
+    by_contra! h
+    have : t = 0 := by omega
+    subst t
+    norm_num at odd
+  constructor
+  · intro hw
+    constructor
+    · intro p hp hpt small
+      by_contra absentEx
+      have hp2 : p ≠ 2 := by
+        intro eq
+        subst p
+        have hn : 2 ∣ 98595*t := dvd_mul_of_dvd_right hpt _
+        rw [Nat.dvd_iff_mod_eq_zero] at hn
+        have oddMod := Nat.odd_iff.mp odd
+        rw [hn] at oddMod
+        contradiction
+      have absent : ¬ p ∣ 98595 := by
+        intro hd
+        have hh := Nat.dvd_gcd hd hpt
+        have hg : Nat.gcd 98595 t = 1 := coprime
+        rw [hg] at hh
+        exact hp.ne_one (Nat.dvd_one.mp hh)
+      have bit := prime_below_2190_covered p hp hp2 absent absentEx small
+      exact not_weird_if_prime_fills t 2190 p ht (by decide) small (by decide) hpt absent hsig bit hw
+    · rintro ⟨h941,h1249⟩
+      have nlarge : 98595 ≤ 98595*t := by simpa using Nat.mul_le_mul_left 98595 ht
+      refine (weird_iff_excess_gap _ 2190 (by decide) hsig).mp hw {941,1249} ?_ (by decide)
+      intro d hd
+      simp only [mem_insert, mem_singleton] at hd
+      rcases hd with rfl | rfl
+      · exact mem_filter.mpr ⟨Nat.mem_properDivisors.mpr
+          ⟨dvd_mul_of_dvd_right h941 _, (by decide : 941 < 98595).trans_le nlarge⟩, by decide⟩
+      · exact mem_filter.mpr ⟨Nat.mem_properDivisors.mpr
+          ⟨dvd_mul_of_dvd_right h1249 _, (by decide : 1249 < 98595).trans_le nlarge⟩, by decide⟩
+  · rintro ⟨restriction, noPair⟩
+    apply (weird_iff_excess_gap _ 2190 (by decide) hsig).mpr
+    intro s sub sum
+    by_cases core : s ⊆ supportingDivisors.toFinset
+    · have bit := bit_of_subset_sum supportingDivisors s core
+      rw [sum, core_gap2190] at bit
+      contradiction
+    · have noncore : ∃ p ∈ s, p ∉ supportingDivisors.toFinset := by
+        by_contra! h
+        exact core (fun p hp => h p hp)
+      obtain ⟨p, hp, notCore⟩ := noncore
+      have hpclass := (exceptional_supporting_divisor t p odd restriction (sub hp)).resolve_left notCore
+      have rest : s.erase p ⊆ supportingDivisors.toFinset := by
+        intro q hq
+        have qmem := (mem_erase.mp hq).2
+        rcases exceptional_supporting_divisor t q odd restriction (sub qmem) with core | qclass
+        · exact core
+        · exfalso
+          have ne := (mem_erase.mp hq).1
+          have pair : {p,q} ⊆ s := by
+            intro a ha
+            simp only [mem_insert, mem_singleton] at ha
+            rcases ha with rfl | rfl <;> assumption
+          have bound := sum_le_sum_of_subset_of_nonneg (f := id) pair (fun i _ _ => Nat.zero_le i)
+          have not_mem : p ∉ ({q} : Finset ℕ) := by simpa using ne.symm
+          rw [sum_insert not_mem, sum_singleton] at bound
+          simp only [id] at bound
+          rw [sum] at bound
+          obtain ⟨p_dvd, p_ex⟩ := hpclass
+          obtain ⟨q_dvd, q_ex⟩ := qclass
+          rcases p_ex with rfl | rfl | rfl <;> rcases q_ex with rfl | rfl | rfl <;>
+            norm_num at ne <;> norm_num at bound
+          · exact noPair ⟨p_dvd,q_dvd⟩
+          · exact noPair ⟨q_dvd,p_dvd⟩
+      have bit := bit_of_subset_sum supportingDivisors (s.erase p) rest
+      have hsum := sum_erase_add s (fun x : ℕ => x) hp
+      have shifted : (∑ a ∈ s.erase p, a) = 2190-p := by omega
+      rw [shifted, complement_gap2190 p hpclass.2] at bit
+      contradiction
 
 end Erdos470Excess630
 
@@ -243,6 +650,31 @@ theorem prime_power_tail_iff (S T C p z g : ℤ) (hp : p ≠ 1)
       _ = S * ((p - 1) * g) - (p - 1) * (T * z + C) := by ring
       _ = _ := by rw [geom]; ring
   have hne : p - 1 ≠ 0 := fun h => hp (sub_eq_zero.mp h)
+  constructor
+  · intro h
+    rw [h, sub_self, mul_zero] at identity
+    exact sub_eq_zero.mp identity.symm
+  · intro h
+    rw [h, sub_self] at identity
+    exact sub_eq_zero.mp ((mul_eq_zero.mp identity).resolve_left hne)
+
+/-- With two fixed terminal primes, their unknown powers lie on a factored
+hyperbola. Here the divisor sums of the two powers are `gx` and `gy`. -/
+theorem two_prime_power_tail_iff (S T C p q x y gx gy D : ℤ)
+    (hp : p ≠ 1) (hq : q ≠ 1) (hD : D = S * p * q - T * (p - 1) * (q - 1))
+    (hDne : D ≠ 0) (hx : (p - 1) * gx = p * x - 1)
+    (hy : (q - 1) * gy = q * y - 1) :
+    S * gx * gy = T * x * y + C ↔
+      (D * x - S * q) * (D * y - S * p) = (p - 1) * (q - 1) * (S * T + D * C) := by
+  have identity :
+      D * ((p - 1) * (q - 1)) * (S * gx * gy - (T * x * y + C)) =
+        (D * x - S * q) * (D * y - S * p) - (p - 1) * (q - 1) * (S * T + D * C) := by
+    calc
+      _ = D * (S * ((p - 1) * gx) * ((q - 1) * gy) -
+          (p - 1) * (q - 1) * (T * x * y + C)) := by ring
+      _ = _ := by rw [hx, hy, hD]; ring
+  have hne : D * ((p - 1) * (q - 1)) ≠ 0 :=
+    mul_ne_zero hDne (mul_ne_zero (sub_ne_zero.mpr hp) (sub_ne_zero.mpr hq))
   constructor
   · intro h
     rw [h, sub_self, mul_zero] at identity

@@ -82,3 +82,18 @@ done
 ~~~
 
 The five-base programs each exhausted 3,176,740 prime supports. The six-base filter scanned 46,625,616 prefixes and 567,620,127 candidate supports. Its exact replay exhausted 2,697,185 deferred records in 42,078,053 boxes. The independent Python verifier checked all 2,697,185 records in 84,153,105 boxes. For the four seven-base shards, the exact verifier exhausted 53,983,060, 4,299,055, 19,694, and 57 deferred records, respectively. The 809–852 replay checked 721,919,558 exponent boxes with the residue test.
+
+## Other small excesses for the same core
+
+For odd $98595t$ with $\gcd(98595,t)=1$, the excess $\sigma(98595t)-2\cdot98595t$ is 6 modulo 12. The Lean subset-sum certificate shows that weirdness with excess below 5946 requires excess 630 or 2190. At 630, every prime dividing $t$ must exceed 630. At 2190, the only smaller primes allowed in $t$ are 941, 1249 and 1879. The pair 941 and 1249 represents 2190 directly. With that pair excluded, the certificate also checks the converse at 2190.
+
+The equation for excess 2190 is $32656\sigma(t)-32865t=365$. For the case where 941 is the only exceptional prime, the product of the limiting indices at the smallest eleven rough primes and at 941 is below $32865/32656$. With twelve rough primes, the largest is at most 2496 by the same product bound. A Python exponent partition exhausted all 16,161 supports and 47,676,203 boxes. The GMP verifier independently exhausted the same supports in 12,949,883 boxes.
+
+Applying that product bound to each allowed set of exceptional primes gives minimum total support sizes 15, 13, 14, 15, 13, and 14 for the sets $\varnothing$, $\{941\}$, $\{1249\}$, $\{1879\}$, $\{941,1879\}$, and $\{1249,1879\}$, respectively. With the 941-only case excluded at size 13, every thirteen-prime multiplier would include both 941 and 1879.
+
+~~~sh
+python3 excess2190_search.py 12 941
+python3 excess2190_search.py 12 941 --supports-only > /tmp/excess2190-supports.txt
+c++ -std=c++17 -O3 -DEXCESS_MAX_BASES=13 six_bases_filter.cpp -lgmpxx -lgmp -o /tmp/excess2190
+/tmp/excess2190 --exact-count 13 365 /tmp/excess2190-supports.txt
+~~~
